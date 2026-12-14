@@ -25,6 +25,9 @@ node server.js          # 默认 http://localhost:8090
 - 来源标记与筛选（区分不同 AI / 手动上传）
 - 项目维度（`project` 字段 + 筛选）、批量导入与批量处理（改分类/项目/年月/标签、删除）
 - 命令行工具 `cli.js`（list/get/path/add/rm/clean/stats/snapshot/import-dir 文件夹批量导入/check 数据校验/tags 标签管理）与离线快照、移动端适配
+- 服务端去重（`DEDUP_MODE=reuse/block/warn/off`，默认 reuse：同 hash 复用已有条目并删重复上传）
+- 本地↔服务器同步 `sync.js`（按项目 push/pull、sha256 去重、分类按名字路径对齐）与 HTTP 客户端 `client/artdb-cli.js`
+- 图片缩略图/视频海报异步生成（ffmpeg，可选，失败不影响入库）
 - 存储统计与磁盘告警、tar 备份导出（保留 3 份轮转）
 - 三态认证：`off`（本地免登录）/ `builtin`（密码登录 + Bearer Token）/ `nginx`（信任反代）
 

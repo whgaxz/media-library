@@ -9,3 +9,6 @@ backups/
 !deploy/config.example.env
 node_modules/
 *.part
+
+.sync-config.json
+.sync-state.json

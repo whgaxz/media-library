@@ -148,18 +148,66 @@ function renderStats() {
     '<span class="chip">占用 <b>' + fmtBytes(s.mediaBytes) + '</b></span>' + disk;
 }
 
+/* ---------- 分类树的折叠状态（localStorage 持久化） ---------- */
+const COLLAPSE_KEY = 'artdb.collapsed.v1';
+let collapsedCats = null;
+let collapsedInit = false;
+
+function depthOf(id) {
+  let d = 0, cur = id, guard = 0;
+  const m = catMap();
+  while (cur && guard < 50) {
+    const c = m.get(cur);
+    if (!c) break;
+    cur = c.parentId;
+    if (cur) d++;
+    guard++;
+  }
+  return d;
+}
+
+function loadCollapsed() {
+  if (collapsedInit) return;
+  // 分类数据未就绪时不要固化默认值（否则首次空树会把「全展开」存进 localStorage）
+  if (!state.categories || !state.categories.length) { if (!collapsedCats) collapsedCats = new Set(); return; }
+  collapsedInit = true;
+  try {
+    const raw = localStorage.getItem(COLLAPSE_KEY);
+    if (raw) { collapsedCats = new Set(JSON.parse(raw)); return; }
+  } catch (e) { /* 忽略 */ }
+  collapsedCats = collapsedCats || new Set();
+  // 首次：第 3 层及更深默认收起，根与二级展开
+  collapsedCats = new Set();
+  state.categories.forEach(function (c) {
+    if (depthOf(c.id) >= 1) collapsedCats.add(c.id);
+  });
+  saveCollapsed();
+}
+
+function saveCollapsed() {
+  try { localStorage.setItem(COLLAPSE_KEY, JSON.stringify(Array.from(collapsedCats))); } catch (e) { /* 忽略 */ }
+}
+
+function isCollapsed(id) {
+  loadCollapsed();
+  return collapsedCats.has(id);
+}
+
+function toggleCollapsed(id) {
+  loadCollapsed();
+  if (!collapsedCats) collapsedCats = new Set();
+  if (collapsedCats.has(id)) collapsedCats.delete(id); else collapsedCats.add(id);
+  saveCollapsed();
+}
+
 function renderTree() {
+  loadCollapsed();
   const tree = $('tree');
   tree.innerHTML = '';
 
   const all = document.createElement('div');
-  all.className = 'tnode' + (state.currentCat === null ? ' active' : '');
-  all.innerHTML = '<span class="caret">▾</span><span class="label">全部资料</span><span class="count">' + state.items.length + '</span>';
-  all.addEventListener('click', function () {
-    state.currentCat = null;
-    renderTree();
-    renderList();
-  });
+  all.className = 'tnode root-all' + (state.currentCat === null ? ' active' : '');
+  all.innerHTML = '<span class="caret empty"></span><span class="label">全部资料</span><span class="count">' + state.items.length + '</span>';
   tree.appendChild(all);
 
   childrenOf(null).forEach(function (cat) {
@@ -171,29 +219,211 @@ function buildNode(cat, depth) {
   const wrap = document.createElement('div');
   const node = document.createElement('div');
   const kids = childrenOf(cat.id);
+  const closed = kids.length ? isCollapsed(cat.id) : false;
   node.className = 'tnode' + (state.currentCat === cat.id ? ' active' : '');
+  node.dataset.id = cat.id;
   node.style.paddingLeft = (10 + depth * 12) + 'px';
   node.innerHTML =
-    '<span class="caret">' + (kids.length ? '▾' : '') + '</span>' +
+    '<span class="caret' + (kids.length ? '' : ' empty') + '" title="' + (kids.length ? '展开/收起' : '') + '">' +
+      (kids.length ? (closed ? '▸' : '▾') : '') + '</span>' +
     '<span class="label">' + esc(cat.name) + '</span>' +
     '<span class="count">' + countFor(cat.id) + '</span>';
 
-  node.addEventListener('click', function () {
-    state.currentCat = cat.id;
+  wrap.appendChild(node);
+  if (kids.length && !closed) {
+    kids.forEach(function (k) {
+      const cw = buildNode(k, depth + 1);
+      cw.classList.add('child');
+      wrap.appendChild(cw);
+    });
+  }
+  return wrap;
+}
+
+/* 事件委托：整个树一个监听，caret 折叠、行选中、右键菜单 */
+function bindTreeEvents() {
+  const tree = $('tree');
+  if (!tree || tree.dataset.bound) return;
+  tree.dataset.bound = '1';
+
+  tree.addEventListener('click', function (e) {
+    const node = e.target.closest('.tnode');
+    if (!node) return;
+    const id = node.dataset.id || null;
+    if (e.target.closest('.caret') && id) {
+      e.stopPropagation();
+      toggleCollapsed(id);
+      renderTree();
+      return;
+    }
+    state.currentCat = id;
     renderTree();
     renderList();
   });
-  node.addEventListener('contextmenu', function (e) {
+
+  tree.addEventListener('contextmenu', function (e) {
+    const node = e.target.closest('.tnode');
+    if (!node) return;
     e.preventDefault();
-    removeCategory(cat);
+    const id = node.dataset.id || null;
+    const cat = id ? state.categories.find(function (c) { return c.id === id; }) : null;
+    showCatMenu(e.clientX, e.clientY, cat);
   });
-  wrap.appendChild(node);
-  kids.forEach(function (k) {
-    const cw = buildNode(k, depth + 1);
-    cw.classList.add('child');
-    wrap.appendChild(cw);
+}
+
+/* ---------- 分类右键菜单：重命名 / 新建子分类 / 移动 / 删除 ---------- */
+let catMenuEl = null;
+
+function ensureCatMenu() {
+  if (catMenuEl) return catMenuEl;
+  const el = document.createElement('div');
+  el.className = 'ctx-menu';
+  el.hidden = true;
+  document.body.appendChild(el);
+  el.addEventListener('click', function (e) {
+    const btn = e.target.closest('[data-act]');
+    if (!btn) return;
+    const act = btn.dataset.act;
+    const id = btn.dataset.id || null;
+    hideCatMenu();
+    const cat = id ? state.categories.find(function (c) { return c.id === id; }) : null;
+    if (act === 'rename') renameCategoryPrompt(cat);
+    if (act === 'newchild') openCatForm(id);
+    if (act === 'move') moveCategoryPrompt(cat);
+    if (act === 'delete') removeCategory(cat);
   });
-  return wrap;
+  document.addEventListener('click', function (e) {
+    if (catMenuEl && !catMenuEl.hidden && !e.target.closest('.ctx-menu')) hideCatMenu();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') hideCatMenu();
+  });
+  window.addEventListener('scroll', hideCatMenu, true);
+  catMenuEl = el;
+  return el;
+}
+
+function showCatMenu(x, y, cat) {
+  const el = ensureCatMenu();
+  const id = cat ? cat.id : '';
+  el.innerHTML =
+    '<button type="button" data-act="rename" data-id="' + id + '"' + (cat ? '' : ' disabled') + '>重命名</button>' +
+    '<button type="button" data-act="newchild" data-id="' + id + '">新建子分类</button>' +
+    '<button type="button" data-act="move" data-id="' + id + '"' + (cat ? '' : ' disabled') + '>移动到…</button>' +
+    '<button type="button" class="danger" data-act="delete" data-id="' + id + '"' + (cat ? '' : ' disabled') + '>删除分类</button>';
+  el.hidden = false;
+  const w = el.offsetWidth, h = el.offsetHeight;
+  el.style.left = Math.max(8, Math.min(x, window.innerWidth - w - 8)) + 'px';
+  el.style.top = Math.max(8, Math.min(y, window.innerHeight - h - 8)) + 'px';
+}
+
+function hideCatMenu() {
+  if (catMenuEl) catMenuEl.hidden = true;
+}
+
+async function patchCategory(id, payload) {
+  const res = await api('/api/categories/' + id, {
+    method: 'PATCH',
+    body: JSON.stringify(payload)
+  });
+  await load();
+  return res.category;
+}
+
+async function renameCategoryPrompt(cat) {
+  if (!cat) return;
+  const name = window.prompt('新的分类名称（最多 30 字）', cat.name);
+  if (name === null) return;
+  const v = name.trim();
+  if (!v || v === cat.name) return;
+  try {
+    await patchCategory(cat.id, { name: v });
+    toast('已重命名为「' + v + '」');
+  } catch (e) {
+    alert(e.message);
+  }
+}
+
+/* 可移动目标的扁平清单：排除自己与自己的子孙，按树序排列 */
+function moveTargets(cat) {
+  const banned = {};
+  descendantIds(cat.id).forEach(function (id) { banned[id] = true; });
+  const out = [{ id: '', name: '（顶级）', depth: 0 }];
+  (function walk(parentId, depth) {
+    childrenOf(parentId).forEach(function (c) {
+      if (banned[c.id]) return;
+      out.push({ id: c.id, name: c.name, depth: depth });
+      walk(c.id, depth + 1);
+    });
+  })(null, 0);
+  return out;
+}
+
+let movePickerEl = null;
+
+function ensureMovePicker() {
+  if (movePickerEl) return movePickerEl;
+  const el = document.createElement('div');
+  el.className = 'modal';
+  el.hidden = true;
+  el.innerHTML =
+    '<div class="modal-panel">' +
+      '<h2>移动到…</h2>' +
+      '<div class="field">' +
+        '<label for="mvTarget">目标上级分类</label>' +
+        '<select id="mvTarget" size="12"></select>' +
+        '<div class="tip">显示的是完整层级；选「（顶级）」=直接挂到全部资料下面。双击即确认。</div>' +
+      '</div>' +
+      '<div class="modal-actions">' +
+        '<button class="btn" type="button" data-role="cancel">取消</button>' +
+        '<button class="btn primary" type="button" data-role="ok">移动</button>' +
+      '</div>' +
+    '</div>';
+  document.body.appendChild(el);
+
+  const doMove = function () {
+    const sel = el.querySelector('#mvTarget');
+    const target = sel && sel.value ? sel.value : null;
+    el.hidden = true;
+    confirmMoveCategory(el._cat, target);
+  };
+  el.addEventListener('click', function (e) {
+    if (e.target === el || e.target.closest('[data-role="cancel"]')) { el.hidden = true; return; }
+    if (e.target.closest('[data-role="ok"]')) doMove();
+  });
+  el.querySelector('#mvTarget').addEventListener('dblclick', doMove);
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !el.hidden) el.hidden = true;
+  });
+  movePickerEl = el;
+  return el;
+}
+
+async function confirmMoveCategory(cat, parentId) {
+  if (!cat) return;
+  if ((cat.parentId || null) === (parentId || null)) return;
+  try {
+    await patchCategory(cat.id, { parentId: parentId });
+    toast('已移动到「' + (parentId ? catPath(parentId) : '顶级') + '」');
+  } catch (e) {
+    alert(e.message);
+  }
+}
+
+function moveCategoryPrompt(cat) {
+  if (!cat) return;
+  const el = ensureMovePicker();
+  const sel = el.querySelector('#mvTarget');
+  const list = moveTargets(cat);
+  sel.innerHTML = list.map(function (o) {
+    const pad = o.depth > 0 ? '　'.repeat(o.depth - 1) + '└ ' : '';
+    return '<option value="' + esc(o.id) + '">' + pad + esc(o.name) + '</option>';
+  }).join('');
+  sel.value = cat.parentId || '';
+  if (sel.value !== (cat.parentId || '')) sel.selectedIndex = 0;
+  el._cat = cat;
+  el.hidden = false;
+  sel.focus();
 }
 
 function renderCrumb() {
@@ -706,6 +936,7 @@ async function saveForm() {
     }
   }
 
+  const dupChoice = (state.pending && state.dupList.length) ? dupAction() : '';
   const chosenCat = state.pending ? typeCatFor(state.pending.mediaType, categoryId) : categoryId;
   const payload = {
     title: title,
@@ -728,6 +959,9 @@ async function saveForm() {
   if (seed) payload.seed = seed;
   if (prompt) payload.prompt = prompt;
   if (negative) payload.negativePrompt = negative;
+
+  // 用户在选择里明确点「保留双份」时，通知服务端跳过去重
+  if (dupChoice === 'keep') payload.allowDuplicate = true;
 
   if (state.pending) {
     payload.file = state.pending.file;
@@ -877,11 +1111,12 @@ async function startBatch() {
 
 /* ---------- 分类与删除 ---------- */
 
-function openCatForm() {
+function openCatForm(parentId) {
+  const pid = typeof parentId === 'string' ? parentId : null;
   $('catError').hidden = true;
   $('cName').value = '';
   fillCategorySelect($('cParent'), true);
-  $('cParent').value = state.currentCat || '';
+  $('cParent').value = pid || state.currentCat || '';
   $('catModal').hidden = false;
   $('cName').focus();
 }
@@ -963,7 +1198,8 @@ async function load() {
 function bind() {
   $('btnNew').addEventListener('click', function () { openForm(null); });
   $('btnNewEmpty').addEventListener('click', function () { openForm(null); });
-  $('btnNewCat').addEventListener('click', openCatForm);
+  $('btnNewCat').addEventListener('click', function () { openCatForm(); });
+  bindTreeEvents();
   $('btnBatch').addEventListener('click', openBatch);
   $('btnBackup').addEventListener('click', doBackup);
 

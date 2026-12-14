@@ -15,6 +15,8 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { pipeline } = require('stream');
+const { spawn } = require('child_process');
+const zlib = require('zlib');
 
 const store = require('./lib/store');
 const media = require('./lib/media');
@@ -33,6 +35,11 @@ const MEDIA_SERVE = (process.env.MEDIA_SERVE || 'node').toLowerCase();
 const MAX_CONCURRENT_UPLOADS = Math.max(1, Number(process.env.MAX_CONCURRENT_UPLOADS || 2));
 const MAX_UPLOAD_QUEUE = Math.max(0, Number(process.env.MAX_UPLOAD_QUEUE || 5));
 const DISK_GUARD_RATIO = Number(process.env.DISK_GUARD_RATIO || 0.1);
+// 服务端去重：off=关闭；warn=照常入库但回包带重复提示；reuse=复用已有条目（默认，并删掉本次多余文件）；block=拒绝入库 409
+const DEDUP_MODE = (function () {
+  const m = String(process.env.DEDUP_MODE || 'reuse').trim().toLowerCase();
+  return ['off', 'warn', 'reuse', 'block'].indexOf(m) !== -1 ? m : 'reuse';
+})();
 
 /* ---------- 通用响应 ---------- */
 
@@ -41,10 +48,113 @@ function sendJSON(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 
+/** 大 JSON 走 gzip：远端脚本/AI 拉 /api/state 时省掉约 9 成流量 */
+function sendJSONGz(req, res, code, obj) {
+  let buf;
+  try {
+    buf = Buffer.from(JSON.stringify(obj), 'utf8');
+  } catch (e) {
+    return sendJSON(res, 500, { ok: false, error: '响应序列化失败' });
+  }
+  const ae = String(req.headers['accept-encoding'] || '');
+  if (buf.length > 8192 && /\bgzip\b/i.test(ae)) {
+    try {
+      const gz = zlib.gzipSync(buf, { level: 6 });
+      res.writeHead(code, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Encoding': 'gzip',
+        'Content-Length': gz.length,
+        'Vary': 'Accept-Encoding',
+        'Cache-Control': 'no-store'
+      });
+      return res.end(gz);
+    } catch (e) { /* 压缩失败则回退明文 */ }
+  }
+  return sendJSON(res, code, obj);
+}
+
 function httpError(status, message) {
   const err = new Error(message);
   err.status = status;
   return err;
+}
+
+/** 跨域：浏览器端（秒哒/网页）需要预检与响应头；本项目鉴权走 Bearer，不依赖 Cookie */
+function applyCors(req, res) {
+  const origin = req.headers.origin;
+  if (origin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  } else {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+  }
+  res.setHeader('Access-Control-Allow-Methods', 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Authorization,Content-Type,x-file-name,x-file-name-b64,Range,If-Range');
+  res.setHeader('Access-Control-Expose-Headers', 'Content-Length,Content-Range,Accept-Ranges,Content-Type');
+  res.setHeader('Access-Control-Max-Age', '600');
+}
+
+/** x-file-name 三种写法都认：原始 UTF-8 被按 latin1 读入、percent-encoding、x-file-name-b64 */
+function decodeFileName(raw, b64) {
+  let s = String(raw || '');
+  if (b64) {
+    try { return Buffer.from(String(b64), 'base64').toString('utf8'); } catch (e) { /* 忽略 */ }
+  }
+  if (!s) return s;
+  const latin1Only = /^[\x00-\xff]*$/.test(s);
+  if (!/%[0-9A-Fa-f]{2}/.test(s) && latin1Only && /[\u0080-\u00ff]/.test(s)) {
+    try { s = Buffer.from(s, 'latin1').toString('utf8'); } catch (e) { /* 保持原样 */ }
+  }
+  if (/%[0-9A-Fa-f]{2}/.test(s)) {
+    try { s = decodeURIComponent(s); } catch (e) { /* 保持原样 */ }
+  }
+  return s;
+}
+
+/** 图片 480px 缩略图（best-effort，失败不影响上传/建档） */
+function thumbRelFor(fileRel) {
+  if (!fileRel || String(fileRel).indexOf('/media/') !== 0) return null;
+  const base = path.basename(String(fileRel)).replace(/\.[^.]+$/, '');
+  return '/media/' + base + '-thumb.jpg';
+}
+
+/** 跑一次 ffmpeg：异步，不阻塞事件循环；30s 未结束则 SIGKILL */
+function runFfmpeg(args) {
+  return new Promise(function (resolve) {
+    let settled = false;
+    const done = function (ok) {
+      if (settled) return;
+      settled = true;
+      resolve(ok);
+    };
+    let proc;
+    try {
+      proc = spawn('ffmpeg', args, { stdio: 'ignore' });
+    } catch (e) {
+      return done(false);
+    }
+    const timer = setTimeout(function () {
+      try { proc.kill('SIGKILL'); } catch (e) { /* 已退出 */ }
+      done(false);
+    }, 30000);
+    proc.on('error', function () { clearTimeout(timer); done(false); });
+    proc.on('close', function (code) { clearTimeout(timer); done(code === 0); });
+  });
+}
+
+/** 图片 480px 缩略图（best-effort；异步生成，失败返回 null，不影响上传/建档） */
+async function ensureImageThumb(fileRel) {
+  if (!fileRel || String(fileRel).indexOf('/media/') !== 0) return null;
+  if (!/\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(String(fileRel))) return null;
+  const abs = store.resolveMedia(fileRel);
+  if (!abs || !fs.existsSync(abs)) return null;
+  const base = path.basename(abs).replace(/\.[^.]+$/, '');
+  const name = base + '-thumb.jpg';
+  const outAbs = path.join(store.mediaDir(), name);
+  if (fs.existsSync(outAbs) && fs.statSync(outAbs).size > 0) return '/media/' + name;
+  const ok = await runFfmpeg(['-v', 'error', '-y', '-i', abs, '-frames:v', '1', '-vf', 'scale=480:-2', '-q:v', '5', outAbs]);
+  if (ok && fs.existsSync(outAbs) && fs.statSync(outAbs).size > 0) return '/media/' + name;
+  return null;
 }
 
 function readBody(req, limit) {
@@ -119,6 +229,28 @@ function resolveUploadedFile(rel) {
   const abs = store.resolveMedia(rel);
   if (!abs || !fs.existsSync(abs)) return null;
   return rel;
+}
+
+/** 流式算文件 sha256（不整文件读进内存） */
+function sha256FileSync(abs) {
+  const h = crypto.createHash('sha256');
+  const fd = fs.openSync(abs, 'r');
+  const buf = Buffer.alloc(1 << 20);
+  try {
+    let n;
+    while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) h.update(buf.subarray(0, n));
+  } finally {
+    fs.closeSync(fd);
+  }
+  return h.digest('hex');
+}
+
+function findItemByHash(db, hash) {
+  if (!hash) return null;
+  for (let i = 0; i < db.items.length; i++) {
+    if (db.items[i].hash === hash) return db.items[i];
+  }
+  return null;
 }
 
 /**
@@ -201,7 +333,16 @@ async function handleAPI(req, res, pathname, query) {
       categories: s.categories,
       mediaBytes: s.mediaBytes,
       diskFree: s.diskFree,
-      uptime: Math.round(process.uptime())
+      uptime: Math.round(process.uptime()),
+      limits: {
+        maxUploadMB: MAX_UPLOAD_MB,
+        maxConcurrentUploads: MAX_CONCURRENT_UPLOADS,
+        maxUploadQueue: MAX_UPLOAD_QUEUE,
+        maxBodyMB: Math.round(MAX_BODY / 1048576),
+        diskGuardRatio: DISK_GUARD_RATIO,
+        dedupMode: DEDUP_MODE,
+        authMode: auth.MODE
+      }
     });
   }
 
@@ -235,6 +376,7 @@ async function handleAPI(req, res, pathname, query) {
 
   /* 其余接口统一认证（health 与 login 已在上方处理） */
   const authResult = auth.check(req);
+  req._authResult = authResult;
   if (!authResult.ok) {
     throw httpError(401, authResult.reason || '请先登录');
   }
@@ -246,11 +388,47 @@ async function handleAPI(req, res, pathname, query) {
 
   if (pathname === '/api/state' && method === 'GET') {
     const db = store.readDB();
-    return sendJSON(res, 200, {
+    // 分类全路径（图片/人物/女性），跨端按路径对齐，不依赖本机生成的 cat_ id
+    const byId = {};
+    db.categories.forEach(function (c) { byId[c.id] = c; });
+    const pathOf = function (id) {
+      const names = [];
+      let cur = byId[id];
+      let guard = 0;
+      while (cur && guard++ < 32) {
+        names.unshift(cur.name);
+        cur = cur.parentId ? byId[cur.parentId] : null;
+      }
+      return names.join('/');
+    };
+    const since = query.get('since');
+    const sinceMs = since ? Date.parse(since) : NaN;
+    const fields = String(query.get('fields') || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+    let list = db.items;
+    if (isFinite(sinceMs)) {
+      list = list.filter(function (it) {
+        const t = Date.parse(it.updatedAt || it.createdAt || 0);
+        return isFinite(t) && t >= sinceMs;
+      });
+    }
+    const shaped = list.map(function (it) {
+      const copy = {};
+      if (fields.length) {
+        fields.forEach(function (f) { if (it[f] !== undefined) copy[f] = it[f]; });
+      } else {
+        Object.assign(copy, it);
+      }
+      copy.categoryPath = pathOf(it.categoryId);
+      return copy;
+    });
+    return sendJSONGz(req, res, 200, {
       ok: true,
       categories: db.categories,
-      items: db.items,
-      stats: store.stats(db)
+      items: shaped,
+      total: db.items.length,
+      stats: store.stats(db),
+      since: isFinite(sinceMs) ? new Date(sinceMs).toISOString() : null,
+      fields: fields
     });
   }
 
@@ -317,9 +495,79 @@ async function handleAPI(req, res, pathname, query) {
     return sendJSON(res, 200, { ok: true });
   }
 
+  if (catMatch && (method === 'PATCH' || method === 'PUT')) {
+    const id = catMatch[1];
+    const body = await readBody(req);
+    const db = store.readDB();
+    const cat = db.categories.find(function (c) { return c.id === id; });
+    if (!cat) throw httpError(404, '分类不存在');
+
+    const nextName = body.name !== undefined ? String(body.name).trim() : cat.name;
+    if (!nextName) throw httpError(400, '请填写分类名称');
+    if (nextName.length > 30) throw httpError(400, '分类名称不能超过 30 个字');
+
+    let nextParent = cat.parentId || null;
+    if (body.parentId !== undefined) {
+      nextParent = body.parentId ? String(body.parentId) : null;
+      if (nextParent === id) throw httpError(400, '不能把分类移动到自己下面');
+      if (nextParent) {
+        if (!store.categoryExists(db, nextParent)) throw httpError(400, '上级分类不存在');
+        // 防环：新上级不能是自己的子孙
+        let cur = nextParent, guard = 0;
+        while (cur && guard < 50) {
+          if (cur === id) throw httpError(400, '不能把分类移动到自己的子分类下');
+          const p = db.categories.find(function (c) { return c.id === cur; });
+          cur = p ? (p.parentId || null) : null;
+          guard++;
+        }
+      }
+    }
+
+    // 深度上限 4 级（板块=0，细类=1，子类=2，再下一层=3）
+    let depth = 0, walk = nextParent, g2 = 0;
+    while (walk && g2 < 50) {
+      depth++;
+      const p = db.categories.find(function (c) { return c.id === walk; });
+      walk = p ? (p.parentId || null) : null;
+      g2++;
+    }
+    if (depth > 3) throw httpError(400, '分类层级最多 4 级，请先整理上级');
+
+    const dup = db.categories.some(function (c) {
+      return c.id !== id && c.name === nextName && (c.parentId || null) === nextParent;
+    });
+    if (dup) throw httpError(409, '同级下已有同名分类');
+
+    cat.name = nextName;
+    cat.parentId = nextParent;
+    cat.updatedAt = store.nowISO();
+    store.writeDB(db);
+    return sendJSON(res, 200, { ok: true, category: cat });
+  }
+
   /* 流式上传（raw PUT） */
+  // 秒传预检：GET /api/upload?sha256=<hex> → 是否已有同内容
+  if (pathname === '/api/upload' && method === 'GET') {
+    const want = String(query.get('sha256') || query.get('hash') || '').trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(want)) throw httpError(400, '请提供 64 位 sha256');
+    const db = store.readDB();
+    const hit = findItemByHash(db, want);
+    return sendJSON(res, 200, {
+      ok: true,
+      exists: !!hit,
+      file: hit ? hit.file : null,
+      item: hit ? { id: hit.id, title: hit.title, file: hit.file, mediaType: hit.mediaType, categoryId: hit.categoryId } : null
+    });
+  }
+
   if (pathname === '/api/upload' && method === 'PUT') {
-    const filename = req.headers['x-file-name'] || query.get('name') || 'file';
+    const filename = decodeFileName(req.headers['x-file-name'] || query.get('name') || 'file', req.headers['x-file-name-b64']);
+    // 声明体量就超上限的直接拒（省掉白传 90MB 的流量与磁盘写入）
+    const declaredBytes = Number(req.headers['content-length'] || 0);
+    if (declaredBytes > MAX_UPLOAD_BYTES) {
+      res.setHeader('Connection', 'close');
+      throw httpError(413, '文件超过上限（' + MAX_UPLOAD_MB + 'MB）：本次声明 ' + (declaredBytes / 1048576).toFixed(1) + 'MB');
+    }
     const db = store.readDB();
     const st = store.stats(db);
     if (st.diskFree !== null && st.diskTotal) {
@@ -344,16 +592,22 @@ async function handleAPI(req, res, pathname, query) {
     }
     if (failure) throw failure;
 
+    const thumb = result.mediaType === 'image' ? await ensureImageThumb(result.file) : null;
+
     // 查重提示：返回已有同哈希条目（不阻断入库，由前端决定）
     const dup = db.items.filter(function (it) { return it.hash && it.hash === result.hash; })
       .map(function (it) { return { id: it.id, title: it.title }; });
     return sendJSON(res, 200, {
       ok: true,
       file: result.file,
+      name: decodeFileName(filename),
       size: result.size,
       hash: result.hash,
+      sha256: result.hash,
       mediaType: result.mediaType,
       ext: result.ext,
+      reused: false,
+      thumb: thumb,
       duplicates: dup
     });
   }
@@ -370,9 +624,60 @@ async function handleAPI(req, res, pathname, query) {
     const mediaFields = buildMediaFields(body);
     if (!mediaFields.file) throw httpError(400, '请上传文件，或填写可访问的文件地址');
 
+    // 服务端去重（多 AI 共用同一库时防重复建档）；body.allowDuplicate=true 可显式绕过
+    let dupHit = null;
+    let dupHash = null;
+    const localFile = mediaFields.file && mediaFields.file.indexOf('/media/') === 0;
+    if (DEDUP_MODE !== 'off' && !body.allowDuplicate && localFile) {
+      dupHash = String(body.hash || mediaFields.hash || '').trim().toLowerCase() || null;
+      if (!dupHash) {
+        const abs = store.resolveMedia(mediaFields.file);
+        if (abs) {
+          try {
+            dupHash = sha256FileSync(abs);
+          } catch (e) {
+            dupHash = null;
+          }
+        }
+      }
+      if (dupHash) {
+        mediaFields.hash = dupHash;
+        const exist = findItemByHash(db, dupHash);
+        if (exist && exist.file !== mediaFields.file) {
+          dupHit = exist;
+          if (DEDUP_MODE === 'block') {
+            throw httpError(409, '该文件已存在：#' + exist.id + '「' + exist.title + '」，已拒绝重复入库');
+          }
+          if (DEDUP_MODE === 'reuse') {
+            const removed = store.removeMediaIfUnused(db, mediaFields.file);
+            const tRel = thumbRelFor(mediaFields.file);
+            if (tRel) store.removeMediaIfUnused(db, tRel);
+            return sendJSON(res, 200, {
+              ok: true,
+              reused: true,
+              deletedUpload: removed,
+              duplicates: [{ id: exist.id, title: exist.title }],
+              item: exist
+            });
+          }
+        }
+      }
+    }
+
+    if (mediaFields.mediaType === 'image' && mediaFields.file && !mediaFields.thumb) {
+      const t = await ensureImageThumb(mediaFields.file);
+      if (t) mediaFields.thumb = t;
+    }
     const item = store.createItem(db, Object.assign({}, body, mediaFields));
+    if (item.mediaType === 'image' && item.file) {
+      const t = await ensureImageThumb(item.file);
+      if (t && (!item.thumb || item.thumb === item.file)) item.thumb = t;
+    }
     store.writeDB(db);
-    return sendJSON(res, 200, { ok: true, item: item });
+    if (dupHit && DEDUP_MODE === 'warn') {
+      return sendJSON(res, 200, { ok: true, reused: false, item: item, duplicates: [{ id: dupHit.id, title: dupHit.title }] });
+    }
+    return sendJSON(res, 200, { ok: true, reused: false, item: item });
   }
 
   // 批量处理：一次改多条的分类/项目/年月/标签，或批量删除
@@ -405,21 +710,23 @@ async function handleAPI(req, res, pathname, query) {
       throw httpError(400, '请选择有效的分类');
     }
     const tagsAdd = Array.isArray(patch.tagsAdd) ? patch.tagsAdd : [];
+    const idxById = new Map();
+    db.items.forEach(function (it, i) { idxById.set(it.id, i); });
     found.forEach(function (it) {
       const merged = Object.assign({}, patch);
       if (patch.tagsSet !== undefined) merged.tags = patch.tagsSet;
       if (tagsAdd.length) merged.tags = (it.tags || []).concat(tagsAdd);
       const next = store.normalizeItemFields(merged, it);
       next.updatedAt = store.nowISO();
-      const idx = db.items.findIndex(function (x) { return x.id === it.id; });
-      if (idx !== -1) db.items[idx] = next;
+      const idx = idxById.get(it.id);
+      if (idx !== undefined) db.items[idx] = next;
     });
     store.writeDB(db);
     return sendJSON(res, 200, { ok: true, updated: found.length });
   }
 
   const itemMatch = /^\/api\/items\/([A-Za-z0-9_-]+)$/.exec(pathname);
-  if (itemMatch && (method === 'PUT' || method === 'DELETE')) {
+  if (itemMatch && (method === 'PUT' || method === 'PATCH' || method === 'DELETE')) {
     const id = itemMatch[1];
     const db = store.readDB();
     const item = store.findItem(db, id);
@@ -474,14 +781,22 @@ function safeJoin(baseDir, relative) {
 }
 
 function tokenMatches(t) {
-  const expected = process.env.API_TOKEN || '';
-  if (!expected || !t) return false;
-  const a = Buffer.from(String(t));
-  const b = Buffer.from(expected);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
+  // 支持多 AI 独立 token（API_TOKENS）与单个 API_TOKEN
+  return !!auth.matchToken(t);
 }
 
 const server = http.createServer(function (req, res) {
+  applyCors(req, res);
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, {
+      'Access-Control-Allow-Origin': req.headers.origin || '*',
+      'Access-Control-Allow-Methods': 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
+      'Access-Control-Allow-Headers': 'Authorization,Content-Type,x-file-name,x-file-name-b64,Range,If-Range',
+      'Access-Control-Max-Age': '600',
+      'Vary': 'Origin'
+    });
+    return res.end();
+  }
   let parsed;
   try {
     parsed = new URL(req.url, 'http://localhost');
@@ -494,7 +809,7 @@ const server = http.createServer(function (req, res) {
   if (pathname.startsWith('/api/')) {
     handleAPI(req, res, pathname, query).then(function () {
       if (req.method !== 'GET') {
-        const r = auth.check(req);
+        const r = req._authResult || auth.check(req);
         opLog.add(req.method + ' ' + pathname, '', r.ok ? r.who : '未认证');
       }
     }, function (err) {
@@ -520,13 +835,34 @@ const server = http.createServer(function (req, res) {
     }
     const abs = store.resolveMedia('/media/' + path.basename(pathname));
     if (!abs) return media.sendPlain(res, 403, 'Forbidden');
-    return media.sendMedia(req, res, abs, { cache: true });
+    // private：CF/共享缓存不得存，避免带 token 取的私图被边缘节点公开命中
+    return media.sendMedia(req, res, abs, { cache: true, private: true });
   }
 
   const file = safeJoin(PUBLIC_DIR, pathname.slice(1));
   if (!file) return media.sendPlain(res, 403, 'Forbidden');
   return media.sendMedia(req, res, file, { cache: false });
 });
+
+/* ---------- 优雅退出（systemd restart / Ctrl+C） ---------- */
+let shuttingDown = false;
+
+function shutdown(sig) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log('  收到 ' + sig + '：停止接收新请求，等待进行中的请求结束…');
+  server.close(function () {
+    console.log('  进行中的请求已结束，退出');
+    process.exit(0);
+  });
+  setTimeout(function () {
+    console.log('  等待超时（8s），强制退出');
+    process.exit(1);
+  }, 8000).unref();
+}
+
+process.on('SIGTERM', function () { shutdown('SIGTERM'); });
+process.on('SIGINT', function () { shutdown('SIGINT'); });
 
 /* ---------- 启动 ---------- */
 
