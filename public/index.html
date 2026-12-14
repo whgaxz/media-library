@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>图档资料库</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">图档资料库<span class="sub">本地版</span></div>
+  <div class="stats" id="stats"></div>
+  <button class="btn" id="btnBackup" title="导出 tar 备份（保留最近 3 份）">备份</button>
+  <button class="btn" id="btnBatch">批量导入</button>
+  <button class="btn primary" id="btnNew">＋ 新增资料</button>
+</header>
+
+<div class="layout">
+  <aside class="sidebar">
+    <div class="tree-head"><span>分 类</span><button class="mini" id="btnNewCat" title="新增分类">+</button></div>
+    <nav class="tree" id="tree"></nav>
+  </aside>
+
+  <main class="main">
+    <div class="view-bar">
+      <div class="view-switch" id="viewSwitch">
+        <button class="vs-btn active" data-view="category" type="button">按分类</button>
+        <button class="vs-btn" data-view="time" type="button">按时间</button>
+      </div>
+      <div class="view-hint" id="viewHint">按题材分类浏览</div>
+    </div>
+    <div class="toolbar">
+      <input type="search" id="search" placeholder="搜索名称、标签、说明…">
+      <select id="typeFilter">
+        <option value="">全部类型</option>
+        <option value="image">图片</option>
+        <option value="video">视频</option>
+        <option value="audio">音频</option>
+        <option value="text">文本</option>
+      </select>
+      <select id="tagFilter"><option value="">全部标签</option></select>
+      <select id="sort">
+        <option value="new">最新入库</option>
+        <option value="old">最早入库</option>
+        <option value="updated">最近更新</option>
+        <option value="title">名称排序</option>
+      </select>
+    </div>
+    <div class="crumb" id="crumb"></div>
+    <div class="grid" id="grid"></div>
+    <div class="empty" id="empty" hidden>
+      <div class="big">这个分类下还没有资料</div>
+      <div>用「新增资料」放一张图，或用「批量导入」一次放多个文件。</div>
+      <button class="btn primary" id="btnNewEmpty">＋ 新增资料</button>
+    </div>
+  </main>
+</div>
+
+<!-- 详情 -->
+<div class="drawer" id="detail" hidden>
+  <div class="drawer-panel">
+    <div class="drawer-head">
+      <h2 id="dTitle"></h2>
+      <button class="icon-btn" id="dClose" title="关闭（Esc）">✕</button>
+    </div>
+    <div class="stage" id="dStage">
+      <span class="hint" id="dHint">点击图片放大查看</span>
+    </div>
+    <div class="drawer-body">
+      <div class="meta" id="dMeta"></div>
+      <div class="desc" id="dDesc"></div>
+      <div class="drawer-actions">
+        <button class="btn" id="dPrev">← 上一条</button>
+        <button class="btn" id="dNext">下一条 →</button>
+        <button class="btn" id="dEdit">编辑资料</button>
+        <button class="btn danger" id="dDel">删除资料</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 新增 / 编辑资料 -->
+<div class="modal" id="formModal" hidden>
+  <div class="modal-panel">
+    <h2 id="formTitle">新增资料</h2>
+    <div class="form-error" id="formError" hidden></div>
+    <div class="field">
+      <label for="fTitle">资料名称（必填）</label>
+      <input type="text" id="fTitle" maxlength="120" placeholder="例如：宋制清雅 · 主设定">
+    </div>
+    <div class="field">
+      <label for="fCat">所属分类（必填）</label>
+      <select id="fCat"></select>
+    </div>
+    <div class="field">
+      <label for="fMediaDate">所属年月</label>
+      <input type="month" id="fMediaDate">
+      <div class="tip">默认当前月；按时间浏览时按这个年月归组，可随时改。</div>
+    </div>
+    <div class="field">
+      <label for="fFile">本地文件（图片 / 视频 / 音频）</label>
+      <input type="file" id="fFile" accept="image/*,video/*,audio/*,.txt,.md,.markdown,.json,.csv,.log">
+      <div class="bar" id="fBar" hidden><i id="fBarFill"></i></div>
+      <div class="tip" id="fFileTip">选中后自动上传；视频自动截封面与时长，文本（.txt/.md/.json/.csv）可在详情页直接读。</div>
+      <label class="chk"><input type="checkbox" id="fCompress" checked> 图片自动压缩（WebP，最大边 2560，质量 0.85）</label>
+    </div>
+    <div class="dup-box" id="dupBox" hidden>
+      <div class="dup-title">检测到重复文件，请选择处理方式：</div>
+      <label><input type="radio" name="dupAction" value="keep" checked> 仍然入库（新增一条记录）</label>
+      <label><input type="radio" name="dupAction" value="reuse"> 用已有文件建条目（不重复占磁盘）</label>
+      <label><input type="radio" name="dupAction" value="cancel"> 取消本次上传</label>
+      <div class="dup-names" id="dupNames"></div>
+    </div>
+    <div class="field">
+      <label for="fUrl">或者填文件地址</label>
+      <input type="url" id="fUrl" placeholder="https://example.com/pic.png">
+      <div class="tip">选了本地文件就不用填这里；两者都填时以本地文件为准。</div>
+    </div>
+    <div class="field">
+      <label for="fTags">标签</label>
+      <input type="text" id="fTags" placeholder="用逗号或空格分隔">
+    </div>
+    <div class="field">
+      <label for="fDesc">说明</label>
+      <textarea id="fDesc" placeholder="画面构成、造型设定、可复用要点…&#10;单独一行写「小节名：」会自动加粗。"></textarea>
+    </div>
+    <div class="field">
+      <label for="fSource">来源</label>
+      <select id="fSource">
+        <option value="">未注明</option>
+        <option value="灵儿">灵儿</option>
+        <option value="林晓晴">林晓晴</option>
+        <option value="DuMate">DuMate</option>
+        <option value="其他AI">其他 AI</option>
+        <option value="手动上传">手动上传</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="fModel">生成参数（选填，AI 出图时填）</label>
+      <div class="param-grid">
+        <input type="text" id="fModel" placeholder="模型（如 flux-dev）">
+        <input type="text" id="fSampler" placeholder="采样器">
+        <input type="text" id="fSteps" placeholder="步数">
+        <input type="text" id="fSeed" placeholder="种子">
+      </div>
+      <input type="text" id="fPrompt" placeholder="正向提示词" style="margin-top:6px">
+      <input type="text" id="fNegativePrompt" placeholder="反向提示词" style="margin-top:6px">
+    </div>
+    <div class="modal-actions">
+      <button class="btn" id="fCancel">取消</button>
+      <button class="btn primary" id="fSave">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 批量导入 -->
+<div class="modal" id="batchModal" hidden>
+  <div class="modal-panel">
+    <h2>批量导入</h2>
+    <div class="form-error" id="batchError" hidden></div>
+    <div class="field">
+      <label for="bMediaDate">统一所属年月</label>
+      <input type="month" id="bMediaDate">
+      <div class="tip">默认当前月；这批文件都归到该年月，之后可单条改。</div>
+    </div>
+    <div class="field">
+      <label for="bCat">统一归类到（必填）</label>
+      <select id="bCat"></select>
+    </div>
+    <div class="field">
+      <label for="bTags">统一标签（选填）</label>
+      <input type="text" id="bTags" placeholder="用逗号分隔，会加到每个文件上">
+    </div>
+    <div class="field">
+      <label for="bSource">统一来源</label>
+      <select id="bSource">
+        <option value="手动上传">手动上传</option>
+        <option value="灵儿">灵儿</option>
+        <option value="林晓晴">林晓晴</option>
+        <option value="DuMate">DuMate</option>
+        <option value="其他AI">其他 AI</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="bFiles">选择文件（可多选，混合类型）</label>
+      <input type="file" id="bFiles" accept="image/*,video/*,audio/*,.txt,.md,.markdown,.json,.csv,.log" multiple>
+      <div class="tip">标题默认取文件名（去掉扩展名）。图片/视频/音频/文本可混选，逐个上传，失败会单独列出。</div>
+      <label class="chk"><input type="checkbox" id="bCompress" checked> 图片自动压缩（与单条上传一致）</label>
+    </div>
+    <div class="batch-list" id="bList"></div>
+    <div class="modal-actions">
+      <button class="btn" id="bCancel">关闭</button>
+      <button class="btn primary" id="bStart">开始导入</button>
+    </div>
+  </div>
+</div>
+
+<!-- 新增分类 -->
+<div class="modal" id="catModal" hidden>
+  <div class="modal-panel">
+    <h2>新增分类</h2>
+    <div class="form-error" id="catError" hidden></div>
+    <div class="field">
+      <label for="cName">分类名称（必填）</label>
+      <input type="text" id="cName" maxlength="30" placeholder="例如：男性 / 山水 / 建筑">
+    </div>
+    <div class="field">
+      <label for="cParent">放在哪一级</label>
+      <select id="cParent"></select>
+      <div class="tip">选「顶级分类」就是新建一级分类；选已有分类则在它下面建子分类。</div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn" id="cCancel">取消</button>
+      <button class="btn primary" id="cSave">创建</button>
+    </div>
+  </div>
+</div>
+
+<!-- 大图 -->
+<div class="lightbox" id="lightbox" hidden><img id="lbImg" alt=""></div>
+<div class="toast" id="toast"></div>
+
+<script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+# 数据内容不进仓库（只放结构与代码）
+data/
+media/
+backups/
+*.tar
+*.tar.gz
+.env
+*.env
+!deploy/config.example.env
+node_modules/
+*.part

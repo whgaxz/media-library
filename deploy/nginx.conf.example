@@ -1,0 +1,46 @@
+# 图档资料库 · Nginx 反向代理模板（阶段二预留，未实际部署）
+# 要点：
+#   1) Node 只监听 127.0.0.1，公网只暴露 Nginx
+#   2) client_max_body_size 要与 MAX_UPLOAD_MB 匹配
+#   3) /media/ 由 Nginx 直出（自带 Range，省 Node 带宽）；若不想直出，删掉该 location 让 Node 兜底
+#   4) 开启 HTTPS 后再设置 AUTH_MODE=builtin 或保持 nginx 模式
+
+server {
+    listen 80;
+    server_name archive.example.com;
+
+    # 与 MAX_UPLOAD_MB=500 匹配，略留余量
+    client_max_body_size 520m;
+
+    # 大文件上传不要过早超时
+    proxy_read_timeout 600s;
+    proxy_send_timeout 600s;
+
+    # 媒体直出（Nginx 原生支持 Range，性能最好）
+    location /media/ {
+        alias /opt/artdb/media/;
+        add_header Accept-Ranges bytes;
+        add_header Cache-Control "public, max-age=86400";
+        try_files $uri =404;
+    }
+
+    # 其余全部交给 Node
+    location / {
+        proxy_pass http://127.0.0.1:8090;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # proxy_set_header Upgrade $http_upgrade;
+        # proxy_set_header Connection "upgrade";
+    }
+
+    # 可选：Nginx 层再加一道 Basic 认证（AUTH_MODE=nginx 时）
+    # auth_basic "Archive";
+    # auth_basic_user_file /etc/nginx/.htpasswd;
+}
+
+# HTTPS：用 certbot --nginx 自动补全 443 段，并加：
+#   add_header Strict-Transport-Security "max-age=31536000" always;
+# 注意：开启 HTTPS 后 cookie 若要 Secure，需要额外反代头或直接在同域访问。

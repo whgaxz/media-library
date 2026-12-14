@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 · 图档资料库</title>
+<link rel="stylesheet" href="/styles.css">
+<style>
+  .login-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
+  .login-card { width: min(360px, 100%); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 26px; box-shadow: var(--shadow); }
+  .login-card h1 { margin: 0 0 6px; font-size: 18px; letter-spacing: .06em; }
+  .login-card p { margin: 0 0 20px; color: var(--ink-soft); font-size: 12px; }
+  .login-card .field { margin-bottom: 14px; }
+  .login-card input { width: 100%; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; }
+  .login-card button { width: 100%; padding: 10px; }
+</style>
+</head>
+<body>
+<div class="login-wrap">
+  <div class="login-card">
+    <h1>图档资料库</h1>
+    <p>请输入账号密码（管理员账号由 ADMIN_USER 指定）</p>
+    <div class="form-error" id="err" hidden></div>
+    <div class="field">
+      <label for="u">账号</label>
+      <input type="text" id="u" autocomplete="username">
+    </div>
+    <div class="field">
+      <label for="p">密码</label>
+      <input type="password" id="p" autocomplete="current-password">
+    </div>
+    <button class="btn primary" id="go">登录</button>
+  </div>
+</div>
+<script>
+document.getElementById('go').addEventListener('click', async function () {
+  const err = document.getElementById('err');
+  err.hidden = true;
+  try {
+    const res = await fetch('/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user: document.getElementById('u').value, password: document.getElementById('p').value })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || '登录失败');
+    location.href = '/';
+  } catch (e) {
+    err.textContent = e.message;
+    err.hidden = false;
+  }
+});
+document.getElementById('p').addEventListener('keydown', function (e) {
+  if (e.key === 'Enter') document.getElementById('go').click();
+});
+</script>
+</body>
+</html>

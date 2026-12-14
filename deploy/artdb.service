@@ -1,0 +1,36 @@
+# 图档资料库 · systemd 模板（阶段二预留，未实际部署）
+# 放置：/etc/systemd/system/artdb.service
+# 启用：sudo systemctl daemon-reload && sudo systemctl enable --now artdb
+#
+# 说明：
+#   - 与同机代理服务共存：用 Nice=10 降低 CPU 优先级，限制内存上限
+#   - EnvironmentFile 里放 deploy/config.example.env 复制出的配置
+#   - HOST 必须是 127.0.0.1，公网只经 Nginx
+
+[Unit]
+Description=Art Archive Library (图档资料库)
+After=network.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/opt/artdb
+EnvironmentFile=/opt/artdb/.env
+ExecStart=/usr/bin/node --max-old-space-size=512 /opt/artdb/server.js
+Restart=always
+RestartSec=5
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+
+# 资源限制（2C2G 机器，给代理服务留足余量）
+MemoryMax=700M
+TasksMax=256
+LimitNOFILE=4096
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
