@@ -1117,6 +1117,8 @@ computeFiltered = function () {
     case 'old': list.sort(function (a, b) { return String(a.createdAt).localeCompare(String(b.createdAt)); }); break;
     case 'updated': list.sort(function (a, b) { return String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')); }); break;
     case 'title': list.sort(function (a, b) { return String(a.title).localeCompare(String(b.title), 'zh-Hans-CN'); }); break;
+    case 'size': list.sort(function (a, b) { return (Number(b.fileSize) || 0) - (Number(a.fileSize) || 0); }); break;
+    case 'duration': list.sort(function (a, b) { return (Number(b.duration) || 0) - (Number(a.duration) || 0); }); break;
     default: list.sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
   }
   if (state.view === 'time' && state.timeYear) {

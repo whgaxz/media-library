@@ -607,3 +607,30 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .batch-bar .bb-count b { color: var(--ink); }
 .batch-bar input, .batch-bar select { height: 30px; border: 1px solid var(--line); border-radius: 6px; padding: 0 8px; font-size: 13px; background: #fff; }
 .batch-bar input[type="month"] { width: 140px; }
+
+/* ---------- 移动端适配 ---------- */
+@media (max-width: 900px) {
+  .wrap { flex-direction: column; }
+  aside { position: static; width: 100%; flex: 0 0 auto; max-height: none; border-right: 0; border-bottom: 1px solid var(--line); display: flex; gap: 4px; overflow-x: auto; padding: 8px; -webkit-overflow-scrolling: touch; }
+  aside .node { flex: 0 0 auto; white-space: nowrap; }
+  aside .node.child { display: none; }
+  main { padding: 10px 10px 70px; }
+  .toolbar, .view-bar, .batch-bar { overflow-x: auto; flex-wrap: nowrap; -webkit-overflow-scrolling: touch; }
+  .batch-bar input, .batch-bar select, .batch-bar .btn { flex: 0 0 auto; }
+  .grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .drawer-panel { max-width: 100%; height: 100%; border-radius: 0; }
+  .drawer { padding: 0; }
+}
+@media (max-width: 640px) {
+  header { gap: 8px; padding: 8px 10px; }
+  header .stats { order: 3; width: 100%; overflow-x: auto; white-space: nowrap; }
+  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .thumb { height: 110px; }
+  .card h3 { font-size: 12px; }
+  .pick { width: 30px; height: 30px; top: 6px; left: 6px; }
+  .pick input { width: 18px; height: 18px; }
+  .btn, .mini, .icon-btn { min-height: 40px; min-width: 40px; }
+  .vs-btn { padding: 8px 16px; }
+  .panel img, .panel video { max-height: 48vh; }
+  .text-view { font-size: 14px; }
+}

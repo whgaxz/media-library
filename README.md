@@ -24,7 +24,7 @@ node server.js          # 默认 http://localhost:8090
 - 批量导入、前端图片压缩（WebP）、生成参数字段（model/prompt/seed 等）
 - 来源标记与筛选（区分不同 AI / 手动上传）
 - 项目维度（`project` 字段 + 筛选）、批量导入与批量处理（改分类/项目/年月/标签、删除）
-- 命令行工具 `cli.js`（list/get/path/add/rm/clean/stats/snapshot）与离线快照
+- 命令行工具 `cli.js`（list/get/path/add/rm/clean/stats/snapshot/import-dir 文件夹批量导入/check 数据校验/tags 标签管理）与离线快照、移动端适配
 - 存储统计与磁盘告警、tar 备份导出（保留 3 份轮转）
 - 三态认证：`off`（本地免登录）/ `builtin`（密码登录 + Bearer Token）/ `nginx`（信任反代）
 
@@ -64,7 +64,7 @@ curl -X PUT --data-binary @clip.mp4 'http://localhost:8090/api/upload?name=clip.
 | `MEDIA_SERVE` | node | node / nginx（媒体直出） |
 | `BACKUP_KEEP` / `DISK_GUARD_RATIO` | 3 / 0.1 | 备份保留份数 / 磁盘警戒线 |
 
-样例见 `deploy/config.example.env`，systemd 与 Nginx 模板见 `deploy/`。
+样例见 `deploy/config.example.env`，systemd 与 Nginx 模板见 `deploy/`，逐步部署手册见 [DEPLOY.md](DEPLOY.md)。
 
 ## 数据模型
 

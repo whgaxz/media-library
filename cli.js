@@ -234,6 +234,159 @@ if (CMD === 'list' || CMD === 'ls') {
   const outPath = path.join(store.ROOT, '数据库快照.html');
   fs.writeFileSync(outPath, html, 'utf8');
   console.log('已生成：' + outPath + '（' + (html.length / 1024).toFixed(1) + ' KB，' + items.length + ' 条）');
+} else if (CMD === 'import-dir') {
+  const dir = positional[0];
+  need(dir && fs.existsSync(dir) && fs.statSync(dir).isDirectory(), '用法：node cli.js import-dir <目录> [--category 名称] [--project X] [--dry-run]');
+  const dry = !!opts['dry-run'];
+  const db = loadDB();
+  const hashes = new Set(db.items.map(function (i) { return i.hash; }).filter(Boolean));
+  const typeTop = { image: 'cat_images', video: 'cat_videos', audio: 'cat_audios', text: 'cat_texts' };
+  const catCache = new Map();
+  function ensureCat(name, parentId) {
+    const key = (parentId || '') + '|' + name;
+    if (catCache.has(key)) return catCache.get(key);
+    const found = db.categories.find(function (c) { return c.name === String(name) && (c.parentId || null) === (parentId || null); });
+    const id = found ? found.id : store.addCategory(db, String(name).slice(0, 30), parentId || null).id;
+    catCache.set(key, id);
+    return id;
+  }
+  const report = { added: 0, skipped: 0, unsupported: 0, failed: [] };
+  function walk(absDir, chain) {
+    fs.readdirSync(absDir, { withFileTypes: true }).sort(function (a, b) { return a.name.localeCompare(b.name); }).forEach(function (ent) {
+      const abs = path.join(absDir, ent.name);
+      if (ent.isDirectory()) { walk(abs, chain.concat([ent.name])); return; }
+      if (!store.allowedExt(ent.name)) { report.unsupported++; return; }
+      try {
+        const type = store.mediaTypeOf(ent.name);
+        let catId = opts.category ? ensureCat(String(opts.category), typeTop[type] || 'cat_other') : (typeTop[type] || 'cat_other');
+        chain.forEach(function (seg) { catId = ensureCat(seg, catId); });
+        const buf = fs.readFileSync(abs);
+        const hash = crypto.createHash('sha256').update(buf).digest('hex');
+        if (hashes.has(hash)) { report.skipped++; return; }
+        if (dry) { report.added++; hashes.add(hash); return; }
+        store.ensureDirs();
+        const ext = path.extname(ent.name).toLowerCase();
+        const stem = path.basename(ent.name, ext).replace(/[\\/:*?"<>|\s]+/g, '-').slice(0, 60) || 'file';
+        const name = stem + '-' + crypto.randomBytes(4).toString('hex') + ext;
+        fs.copyFileSync(abs, path.join(store.MEDIA_DIR, name));
+        store.createItem(db, {
+          title: path.basename(ent.name, ext),
+          categoryId: catId,
+          project: opts.project,
+          tags: ['批量导入'],
+          source: '批量导入',
+          file: '/media/' + name,
+          mediaType: type,
+          fileSize: buf.length,
+          hash: hash,
+          mediaDate: new Date(fs.statSync(abs).mtime).toISOString().slice(0, 7)
+        });
+        hashes.add(hash);
+        report.added++;
+      } catch (e) {
+        report.failed.push(ent.name + '：' + e.message);
+      }
+    });
+  }
+  walk(path.resolve(dir), []);
+  if (!dry && report.added) store.writeDB(db);
+  console.log('导入目录：' + path.resolve(dir) + (dry ? '（dry-run，不入库）' : ''));
+  console.log('  新增 ' + report.added + ' | 跳过重复 ' + report.skipped + ' | 不支持类型 ' + report.unsupported + ' | 失败 ' + report.failed.length);
+  report.failed.slice(0, 20).forEach(function (f) { console.log('  失败：' + f); });
+} else if (CMD === 'check') {
+  const fix = !!opts.fix;
+  const db = loadDB();
+  const mediaDir = store.MEDIA_DIR;
+  const disk = fs.existsSync(mediaDir)
+    ? fs.readdirSync(mediaDir).filter(function (f) { return !f.startsWith('_') && fs.statSync(path.join(mediaDir, f)).isFile(); })
+    : [];
+  const diskSet = new Set(disk);
+  const refs = new Map();
+  db.items.forEach(function (it) {
+    ['file', 'img', 'thumb', 'poster'].forEach(function (k) {
+      const v = it[k] || '';
+      if (!v.startsWith('/media/')) return;
+      const b = v.slice(7);
+      if (!refs.has(b)) refs.set(b, []);
+      refs.get(b).push(it.id);
+    });
+  });
+  const orphans = disk.filter(function (f) { return !refs.has(f); });
+  const missing = [];
+  refs.forEach(function (ids, b) { if (!diskSet.has(b)) missing.push({ file: b, ids: ids }); });
+  const byHash = new Map();
+  db.items.forEach(function (it) {
+    if (!it.hash) return;
+    if (!byHash.has(it.hash)) byHash.set(it.hash, []);
+    byHash.get(it.hash).push(it.id);
+  });
+  const dupHash = Array.from(byHash.values()).filter(function (ids) { return ids.length > 1; });
+  const catIds = new Set(db.categories.map(function (c) { return c.id; }));
+  const badCat = db.items.filter(function (it) { return !catIds.has(it.categoryId); });
+  const sizeBad = [];
+  db.items.forEach(function (it) {
+    if (!(it.file || '').startsWith('/media/')) return;
+    const b = it.file.slice(7);
+    if (!diskSet.has(b)) return;
+    const actual = fs.statSync(path.join(mediaDir, b)).size;
+    if (Number(it.fileSize) !== actual) sizeBad.push(it.id);
+  });
+  console.log('检查结果：');
+  console.log('  孤儿文件 ' + orphans.length + (orphans.length ? '：' + orphans.slice(0, 10).join(', ') + (orphans.length > 10 ? ' …' : '') : ''));
+  console.log('  缺失文件 ' + missing.length + (missing.length ? '：' + missing.slice(0, 10).map(function (m) { return m.file; }).join(', ') : ''));
+  console.log('  重复 hash ' + dupHash.length + ' 组');
+  console.log('  分类异常 ' + badCat.length + (badCat.length ? '：' + badCat.slice(0, 10).map(function (i) { return i.id; }).join(', ') : ''));
+  console.log('  字节不一致 ' + sizeBad.length);
+  if (!fix) {
+    console.log('（只报告；加 --fix 执行修复：孤儿移入 media/_orphans，缺失条目标注 [文件缺失]）');
+  } else {
+    const bak = store.DB_FILE + '.bak-' + new Date().toISOString().replace(/[:.]/g, '-');
+    fs.copyFileSync(store.DB_FILE, bak);
+    const orphanDir = path.join(mediaDir, '_orphans');
+    let moved = 0;
+    if (orphans.length) {
+      fs.mkdirSync(orphanDir, { recursive: true });
+      orphans.forEach(function (f) {
+        try { fs.renameSync(path.join(mediaDir, f), path.join(orphanDir, f)); moved++; } catch (e) {}
+      });
+    }
+    let marked = 0;
+    missing.forEach(function (m) {
+      m.ids.forEach(function (id) {
+        const it = db.items.find(function (x) { return x.id === id; });
+        if (it && !String(it.desc || '').startsWith('[文件缺失]')) {
+          it.desc = '[文件缺失] ' + (it.desc || '');
+          it.updatedAt = store.nowISO();
+          marked++;
+        }
+      });
+    });
+    if (moved || marked) store.writeDB(db);
+    console.log('已修复：孤儿移动 ' + moved + ' 个到 media/_orphans；缺失标注 ' + marked + ' 条；备份 ' + bak);
+  }
+} else if (CMD === 'tags') {
+  const db = loadDB();
+  const m = new Map();
+  db.items.forEach(function (it) { (it.tags || []).forEach(function (t) { m.set(t, (m.get(t) || 0) + 1); }); });
+  Array.from(m.entries()).sort(function (a, b) { return b[1] - a[1]; }).forEach(function (e) {
+    console.log(String(e[1]).padStart(4) + '  ' + e[0]);
+  });
+  console.log('共 ' + m.size + ' 个标签');
+} else if (CMD === 'tag-rename') {
+  const from = positional[0];
+  const to = positional[1];
+  need(from && to, '用法：node cli.js tag-rename <旧标签> <新标签>');
+  const db = loadDB();
+  let n = 0;
+  db.items.forEach(function (it) {
+    const tags = it.tags || [];
+    if (tags.indexOf(from) === -1) return;
+    it.tags = tags.map(function (t) { return t === from ? to : t; }).filter(function (t, i, a) { return a.indexOf(t) === i; });
+    it.updatedAt = store.nowISO();
+    n++;
+  });
+  store.writeDB(db);
+  console.log('已改名/合并 ' + n + ' 条：' + from + ' → ' + to);
 } else {
   console.log(`图档资料库 CLI
 
@@ -247,6 +400,10 @@ if (CMD === 'list' || CMD === 'ls') {
   node cli.js clean --tag 临时 [--project X] [--month YYYY-MM] [--yes]
   node cli.js stats
   node cli.js snapshot                 重新生成 数据库快照.html
+  node cli.js import-dir <目录> [--category 名称] [--project X] [--dry-run]
+  node cli.js check [--fix]            数据校验：孤儿/缺失/重复 hash/分类异常/字节对账
+  node cli.js tags                     列出全部标签与计数
+  node cli.js tag-rename <旧> <新>      全库改名/合并标签
 
 示例：
   node cli.js list --project 图档资料库 --type image
