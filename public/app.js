@@ -18,7 +18,8 @@ const state = {
   dupList: [],
   batchRunning: false,
   view: 'category',
-  timeYear: null
+  timeYear: null,
+  selected: new Set()
 };
 
 /* ---------- 基础工具 ---------- */
@@ -712,6 +713,7 @@ async function saveForm() {
     tags: $('fTags').value,
     desc: $('fDesc').value,
     source: $('fSource').value,
+    project: $('fProject').value.trim() || null,
     mediaDate: $('fMediaDate').value || null
   };
   const model = $('fModel').value.trim();
@@ -832,6 +834,7 @@ async function startBatch() {
         categoryId: typeCatFor(up.mediaType, catId),
         tags: tags,
         source: source,
+        project: $('bProject').value.trim() || null,
         mediaDate: $('bMediaDate').value || null,
         file: up.file,
         mediaType: up.mediaType,
@@ -1017,10 +1020,12 @@ function bind() {
 
 bind();
 
-/* ---------- 时间视图（按年月归档） ---------- */
-
+/* ---------- 扩展层（自上而下依次包装，顺序勿调换）
+   1) 时间视图：覆盖 renderTree / computeFiltered / renderList / renderCrumb / openForm
+   2) 项目维度：新增项目筛选，覆盖 openDetail 显示项目
+   3) 批量处理：卡片勾选 + 批量条
+   每层都在上一层结果上包装，调换顺序会改变行为。 ---------- */
 const baseRenderTree = renderTree;
-const baseComputeFiltered = computeFiltered;
 const baseRenderCrumb = renderCrumb;
 const baseOpenForm = openForm;
 
@@ -1092,7 +1097,28 @@ renderTree = function () {
 };
 
 computeFiltered = function () {
-  let list = baseComputeFiltered();
+  let list = state.items.slice();
+  if (state.currentCat !== null) {
+    const ids = descendantIds(state.currentCat);
+    list = list.filter(function (it) { return ids.indexOf(it.categoryId) !== -1; });
+  }
+  if (state.type) list = list.filter(function (it) { return (it.mediaType || 'image') === state.type; });
+  if (state.project) list = list.filter(function (it) { return (it.project || '') === state.project; });
+  const q = state.q.trim().toLowerCase();
+  if (q) {
+    list = list.filter(function (it) {
+      const hay = [it.title, (it.tags || []).join(' '), it.desc || '', it.prompt || '', it.model || '', it.source || '', it.project || '']
+        .join(' ').toLowerCase();
+      return hay.indexOf(q) !== -1;
+    });
+  }
+  if (state.tag) list = list.filter(function (it) { return (it.tags || []).indexOf(state.tag) !== -1; });
+  switch (state.sort) {
+    case 'old': list.sort(function (a, b) { return String(a.createdAt).localeCompare(String(b.createdAt)); }); break;
+    case 'updated': list.sort(function (a, b) { return String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')); }); break;
+    case 'title': list.sort(function (a, b) { return String(a.title).localeCompare(String(b.title), 'zh-Hans-CN'); }); break;
+    default: list.sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
+  }
   if (state.view === 'time' && state.timeYear) {
     list = list.filter(function (it) { return monthOfItem(it).slice(0, 4) === state.timeYear; });
   }
@@ -1106,19 +1132,30 @@ function cardElement(it) {
     return '<span class="tag">' + esc(t) + '</span>';
   }).join('');
   const md = monthOfItem(it);
+  const picked = state.selected && state.selected.has(it.id);
   card.innerHTML =
+    '<label class="pick"><input type="checkbox"' + (picked ? ' checked' : '') + '></label>' +
     '<div class="thumb">' + thumbHTML(it) + '</div>' +
     '<div class="body">' +
     '<h3>' + esc(it.title) + '</h3>' +
-    '<div class="path">' + esc(catPath(it.categoryId)) + (md ? ' · ' + esc(monthLabel(md)) : '') + (it.fileSize ? ' · ' + fmtBytes(it.fileSize) : '') + '</div>' +
+    '<div class="path">' + esc(it.project || '未归项目') + ' · ' + esc(catPath(it.categoryId)) + (md ? ' · ' + esc(monthLabel(md)) : '') + '</div>' +
     '<div class="tags">' + tags + '</div>' +
     '</div>';
   card.addEventListener('click', function () { openDetail(it.id); });
+  const pickWrap = card.querySelector('.pick');
+  const box = card.querySelector('.pick input');
+  pickWrap.addEventListener('click', function (e) { e.stopPropagation(); });
+  box.addEventListener('change', function () {
+    if (box.checked) state.selected.add(it.id); else state.selected.delete(it.id);
+    renderBatchBar();
+  });
   return card;
 }
 
 renderList = function () {
   state.filtered = computeFiltered();
+  renderProjectFilter();
+  renderBatchBar();
   const grid = $('grid');
   grid.innerHTML = '';
   renderCrumb();
@@ -1161,6 +1198,7 @@ openForm = function (item) {
   baseOpenForm(item);
   const md = item && item.mediaDate ? item.mediaDate : new Date().toISOString().slice(0, 7);
   $('fMediaDate').value = md;
+  $('fProject').value = (item && item.project) || (state.project || '');
 };
 
 $('btnBatch').addEventListener('click', function () {
@@ -1183,5 +1221,115 @@ $('viewSwitch').addEventListener('click', function (e) {
   if (head) head.textContent = v === 'time' ? '时 间' : '分 类';
   renderTree();
   renderList();
+});
+
+/* ---------- 项目维度 ---------- */
+state.project = '';
+
+function projectList() {
+  const set = [];
+  state.items.forEach(function (it) {
+    const p = String(it.project || '').trim();
+    if (p && set.indexOf(p) === -1) set.push(p);
+  });
+  return set.sort(function (a, b) { return a.localeCompare(b, 'zh-Hans-CN'); });
+}
+
+function renderProjectFilter() {
+  const sel = $('projectFilter');
+  if (!sel) return;
+  const ps = projectList();
+  const cur = state.project;
+  sel.innerHTML = '<option value="">全部项目</option>' + ps.map(function (p) {
+    return '<option value="' + esc(p) + '">' + esc(p) + '</option>';
+  }).join('');
+  if (cur && ps.indexOf(cur) === -1) { state.project = ''; sel.value = ''; }
+  else sel.value = cur || '';
+  const dl = $('projectList');
+  if (dl) dl.innerHTML = ps.map(function (p) { return '<option value="' + esc(p) + '"></option>'; }).join('');
+}
+
+$('projectFilter').addEventListener('change', function (e) {
+  state.project = e.target.value;
+  renderList();
+});
+
+$('btnBatch').addEventListener('click', function () {
+  const el = $('bProject');
+  if (el) el.value = state.project || '';
+});
+
+const baseOpenDetail2 = openDetail;
+openDetail = function (id) {
+  baseOpenDetail2(id);
+  const it = findItem(id);
+  if (it && it.project) {
+    $('dMeta').insertAdjacentHTML('afterbegin', '<span>项目 <b>' + esc(it.project) + '</b></span>');
+  }
+};
+
+renderProjectFilter();
+renderList();
+
+/* ---------- 批量处理 ---------- */
+function renderBatchBar() {
+  const bar = $('batchBar');
+  if (!bar) return;
+  const n = state.selected ? state.selected.size : 0;
+  bar.hidden = n === 0;
+  const c = $('batchCount');
+  if (c) c.textContent = String(n);
+  const sel = $('batchCat');
+  if (sel) {
+    const keep = sel.value;
+    fillCategorySelect(sel, true);
+    sel.value = keep;
+  }
+}
+
+$('batchClear').addEventListener('click', function () {
+  state.selected.clear();
+  renderList();
+});
+
+$('batchApply').addEventListener('click', async function () {
+  const ids = Array.from(state.selected || []);
+  if (!ids.length) return toast('先勾选要处理的条目');
+  const patch = {};
+  const cat = $('batchCat').value;
+  if (cat) patch.categoryId = cat;
+  const pj = $('batchProject').value.trim();
+  if (pj) patch.project = pj;
+  const mo = $('batchMonth').value;
+  if (mo) patch.mediaDate = mo;
+  const tg = $('batchTags').value.trim();
+  if (tg) patch.tagsAdd = tg.split(/[,，\s]+/).filter(Boolean);
+  if (!Object.keys(patch).length) return toast('至少填一项要改的内容');
+  try {
+    const r = await api('/api/items/batch', { method: 'POST', body: JSON.stringify({ ids, action: 'update', patch }) });
+    toast('已更新 ' + (r.updated || 0) + ' 条');
+    state.selected.clear();
+    $('batchProject').value = '';
+    $('batchMonth').value = '';
+    $('batchTags').value = '';
+    $('batchCat').value = '';
+    await load();
+  } catch (e) {
+    toast(e.message);
+  }
+});
+
+$('batchDelete').addEventListener('click', async function () {
+  const ids = Array.from(state.selected || []);
+  if (!ids.length) return toast('先勾选要删除的条目');
+  if (!window.confirm('确定删除选中的 ' + ids.length + ' 条？对应文件会一并清理（被其他条目引用的会保留）。')) return;
+  try {
+    const r = await api('/api/items/batch', { method: 'POST', body: JSON.stringify({ ids, action: 'delete' }) });
+    toast('已删除 ' + (r.deleted || 0) + ' 条');
+    state.selected.clear();
+    await load();
+  } catch (e) {
+    toast(e.message);
+  }
 });
 load().catch(function (e) { toast('加载失败：' + e.message); });

@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>图档资料库 · 数据库快照</title>
+<style>
+:root{--line:#e3e7ec;--ink:#1f2a33;--soft:#6b7682;--bg:#f7f8fa}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.6 -apple-system,"Segoe UI","Noto Sans CJK SC",sans-serif;color:var(--ink);background:var(--bg)}
+header{position:sticky;top:0;z-index:5;display:flex;gap:14px;align-items:center;padding:10px 16px;background:#fff;border-bottom:1px solid var(--line);flex-wrap:wrap}
+header b{font-size:16px}
+header .chip{font-size:12px;color:var(--soft);background:#f1f3f6;border-radius:10px;padding:2px 9px}
+header input,header select{height:32px;border:1px solid var(--line);border-radius:7px;padding:0 9px;background:#fff;font-size:13px}
+.wrap{display:flex;align-items:flex-start}
+aside{width:220px;flex:0 0 220px;padding:10px;border-right:1px solid var(--line);background:#fff;position:sticky;top:49px;max-height:calc(100vh - 49px);overflow:auto}
+.node{padding:5px 8px;border-radius:6px;cursor:pointer;display:flex;justify-content:space-between;gap:6px;font-size:13px}
+.node:hover{background:#f2f5f8}
+.node.on{background:#e8f0fb;color:#1d4f91;font-weight:600}
+.node .n{color:var(--soft);font-size:12px}
+.node.child{padding-left:22px}
+main{flex:1;padding:14px 16px 60px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px}
+.card{background:#fff;border:1px solid var(--line);border-radius:9px;overflow:hidden;cursor:pointer;transition:.15s}
+.card:hover{transform:translateY(-2px);box-shadow:0 4px 14px rgba(31,42,51,.08)}
+.thumb{height:120px;background:#f1f3f6;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.thumb img{width:100%;height:100%;object-fit:cover}
+.thumb .ph{font-size:12px;color:#8b949f;letter-spacing:2px}
+.card .b{padding:8px 10px 10px}
+.card h3{margin:0 0 3px;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card .m{font-size:11px;color:var(--soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card .t{display:flex;gap:4px;margin-top:5px;flex-wrap:wrap}
+.tag{font-size:10px;background:#f1f3f6;border-radius:4px;padding:1px 6px;color:#5b6570}
+.empty{padding:50px;text-align:center;color:var(--soft)}
+.mask{position:fixed;inset:0;background:rgba(20,26,32,.5);display:none;align-items:center;justify-content:center;padding:20px;z-index:20}
+.mask.on{display:flex}
+.panel{background:#fff;border-radius:10px;max-width:860px;width:100%;max-height:90vh;overflow:auto}
+.panel .h{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}
+.panel .h h2{margin:0;font-size:15px}
+.panel .h button{border:0;background:#f1f3f6;border-radius:6px;width:28px;height:28px;cursor:pointer;font-size:14px}
+.panel .c{padding:14px 16px}
+.panel img,.panel video{max-width:100%;border-radius:8px;display:block;margin:0 auto}
+.panel pre{max-height:52vh;overflow:auto;background:#fbfcfd;border:1px solid var(--line);border-radius:8px;padding:12px;font:13px/1.7 ui-monospace,Consolas,"Noto Sans Mono CJK SC",monospace;white-space:pre-wrap;word-break:break-word}
+.kv{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--soft);margin:10px 0}
+.kv b{color:var(--ink);font-weight:500}
+.desc{white-space:pre-wrap;font-size:13px;line-height:1.8;color:#35414c;margin-top:8px}
+</style>
+</head>
+<body>
+<header>
+  <b>图档资料库 · 数据库快照</b>
+  <span class="chip" id="s1"></span>
+  <span class="chip" id="s2"></span>
+  <input id="q" placeholder="搜索标题、标签、说明…" style="width:220px">
+  <select id="type"><option value="">全部类型</option><option value="image">图片</option><option value="video">视频</option><option value="audio">音频</option><option value="text">文本</option></select>
+  <select id="project"><option value="">全部项目</option></select>
+  <select id="month"><option value="">全部年月</option></select>
+  <span class="chip">离线只读 · 由 data/db.json 生成</span>
+</header>
+<div class="wrap">
+  <aside id="tree"></aside>
+  <main><div class="grid" id="grid"></div><div class="empty" id="empty" hidden>没有匹配的资料</div></main>
+</div>
+<div class="mask" id="mask"><div class="panel"><div class="h"><h2 id="dt"></h2><button id="dx">✕</button></div><div class="c" id="dc"></div></div></div>
+<script>
+const DATA = __DATA__;
+const S = { cat: null, q: '', type: '', month: '', project: '' };
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const cmap = new Map(DATA.categories.map(c => [c.id, c]));
+const kids = pid => DATA.categories.filter(c => (c.parentId || null) === (pid || null));
+function pathOf(id){ const p=[]; let g=0, c=cmap.get(id); while(c && g++<20){ p.unshift(c.name); c=cmap.get(c.parentId); } return p.join(' / '); }
+function descIds(id){ const out=new Set([id]); let ch=true; while(ch){ ch=false; DATA.categories.forEach(c=>{ if(out.has(c.parentId)&&!out.has(c.id)){out.add(c.id);ch=true;} }); } return out; }
+function countOf(id){ const ids=descIds(id); return DATA.items.filter(i=>ids.has(i.categoryId)).length; }
+function node(cat, depth){
+  const d=document.createElement('div');
+  d.className='node'+(depth?' child':'')+(S.cat===cat.id?' on':'');
+  d.innerHTML='<span>'+esc(cat.name)+'</span><span class="n">'+countOf(cat.id)+'</span>';
+  d.onclick=()=>{ S.cat=cat.id; render(); };
+  const frag=document.createDocumentFragment(); frag.appendChild(d);
+  kids(cat.id).forEach(k=>frag.appendChild(node(k,depth+1)));
+  return frag;
+}
+function fmt(b){ if(!b) return '—'; const u=['B','KB','MB','GB']; let v=Number(b),i=0; while(v>=1024&&i<u.length-1){v/=1024;i++;} return (i?v.toFixed(1):v)+' '+u[i]; }
+function renderTree(){
+  const t=$('tree'); t.innerHTML='';
+  const all=document.createElement('div');
+  all.className='node'+(S.cat===null?' on':'');
+  all.innerHTML='<span>全部资料</span><span class="n">'+DATA.items.length+'</span>';
+  all.onclick=()=>{ S.cat=null; render(); };
+  t.appendChild(all);
+  kids(null).forEach(c=>t.appendChild(node(c,0)));
+}
+function filtered(){
+  let list=DATA.items.slice();
+  if(S.cat!==null){ const ids=descIds(S.cat); list=list.filter(i=>ids.has(i.categoryId)); }
+  if(S.type) list=list.filter(i=>(i.mediaType||'image')===S.type);
+  if(S.project) list=list.filter(i=>(i.project||'')===S.project);
+  if(S.month) list=list.filter(i=>(i.mediaDate||'')===S.month);
+  const q=S.q.trim().toLowerCase();
+  if(q) list=list.filter(i=>[i.title,(i.tags||[]).join(' '),i.desc||'',i.source||'',i.prompt||'',i.project||''].join(' ').toLowerCase().includes(q));
+  list.sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||'')));
+  return list;
+}
+function card(it){
+  const el=document.createElement('article'); el.className='card';
+  const type=it.mediaType||'image';
+  let th='';
+  if(type==='image') th=it.relThumb||it.relFile?'<img loading="lazy" src="'+esc(it.relThumb||it.relFile)+'" alt="">':'<div class="ph">图片</div>';
+  else if(type==='video') th=it.relPoster?'<img loading="lazy" src="'+esc(it.relPoster)+'" alt="">':'<div class="ph">视频</div>';
+  else if(type==='audio') th='<div class="ph">音频</div>';
+  else th='<div class="ph">文 本</div>';
+  el.innerHTML='<div class="thumb">'+th+'</div><div class="b"><h3>'+esc(it.title)+'</h3>'+
+    '<div class="m">'+esc(it.project||'未归项目')+' · '+esc(pathOf(it.categoryId))+(it.mediaDate?' · '+esc(it.mediaDate):'')+(it.fileSize?' · '+fmt(it.fileSize):'')+'</div>'+
+    '<div class="t">'+(it.tags||[]).slice(0,3).map(t=>'<span class="tag">'+esc(t)+'</span>').join('')+'</div></div>';
+  el.onclick=()=>openIt(it);
+  return el;
+}
+function render(){
+  renderTree();
+  const list=filtered(), g=$('grid'); g.innerHTML='';
+  $('empty').hidden=list.length>0;
+  list.forEach(i=>g.appendChild(card(i)));
+}
+function openIt(it){
+  $('dt').textContent=it.title;
+  const c=$('dc'); c.innerHTML='';
+  const type=it.mediaType||'image';
+  if(type==='image'){ const im=document.createElement('img'); im.src=it.relFile||it.img||''; c.appendChild(im); }
+  else if(type==='video'){ const v=document.createElement('video'); v.src=it.relFile; v.controls=true; if(it.relPoster) v.poster=it.relPoster; c.appendChild(v); }
+  else if(type==='audio'){ const a=document.createElement('audio'); a.src=it.relFile; a.controls=true; c.appendChild(a); }
+  else { const pre=document.createElement('pre'); pre.textContent=(it.textBody||'（快照未内嵌正文，请打开原文件）'); c.appendChild(pre); }
+  const kv=document.createElement('div'); kv.className='kv';
+  kv.innerHTML='<span>项目 <b>'+esc(it.project||'未归项目')+'</b></span>'+
+    '<span>分类 <b>'+esc(pathOf(it.categoryId))+'</b></span>'+
+    '<span>类型 <b>'+({image:'图片',video:'视频',audio:'音频',text:'文本'}[type])+'</b></span>'+
+    '<span>年月 <b>'+esc(it.mediaDate||'—')+'</b></span>'+
+    '<span>大小 <b>'+fmt(it.fileSize)+'</b></span>'+
+    '<span>入库 <b>'+esc(String(it.createdAt||'').slice(0,10))+'</b></span>'+
+    (it.source?'<span>来源 <b>'+esc(it.source)+'</b></span>':'');
+  c.appendChild(kv);
+  if(it.desc){ const d=document.createElement('div'); d.className='desc'; d.textContent=it.desc; c.appendChild(d); }
+  $('mask').classList.add('on');
+}
+$('dx').onclick=()=>$('mask').classList.remove('on');
+$('mask').onclick=e=>{ if(e.target===$('mask')) $('mask').classList.remove('on'); };
+$('q').oninput=e=>{ S.q=e.target.value; render(); };
+$('type').onchange=e=>{ S.type=e.target.value; render(); };
+$('month').onchange=e=>{ S.month=e.target.value; render(); };
+$('project').onchange=e=>{ S.project=e.target.value; render(); };
+(function(){
+  const ps=[...new Set(DATA.items.map(i=>i.project).filter(Boolean))].sort();
+  ps.forEach(p=>{ const o=document.createElement('option'); o.value=p; o.textContent=p; $('project').appendChild(o); });
+  const ms=[...new Set(DATA.items.map(i=>i.mediaDate).filter(Boolean))].sort().reverse();
+  ms.forEach(m=>{ const o=document.createElement('option'); o.value=m; o.textContent=m.replace('-',' 年 ')+' 月'; $('month').appendChild(o); });
+  $('s1').textContent=DATA.stats.items+' 条资料';
+  $('s2').textContent=DATA.stats.categories+' 个分类 · '+fmt(DATA.stats.bytes);
+  render();
+})();
+</script>
+</body>
+</html>

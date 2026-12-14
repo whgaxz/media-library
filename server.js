@@ -375,6 +375,49 @@ async function handleAPI(req, res, pathname, query) {
     return sendJSON(res, 200, { ok: true, item: item });
   }
 
+  // 批量处理：一次改多条的分类/项目/年月/标签，或批量删除
+  if (pathname === '/api/items/batch' && method === 'POST') {
+    const body = await readBody(req);
+    const ids = Array.isArray(body.ids) ? body.ids.map(String).filter(Boolean) : [];
+    if (!ids.length) throw httpError(400, '请选择至少一条资料');
+    if (ids.length > 500) throw httpError(400, '单次最多处理 500 条');
+    const action = String(body.action || 'update');
+    const db = store.readDB();
+    const found = db.items.filter(function (it) { return ids.indexOf(it.id) !== -1; });
+    if (!found.length) throw httpError(404, '没有找到可处理的资料');
+
+    if (action === 'delete') {
+      const released = [];
+      found.forEach(function (it) {
+        [it.file, it.img, it.thumb, it.poster].forEach(function (u) {
+          if (u && released.indexOf(u) === -1) released.push(u);
+        });
+      });
+      const idSet = new Set(found.map(function (it) { return it.id; }));
+      db.items = db.items.filter(function (it) { return !idSet.has(it.id); });
+      store.writeDB(db);
+      released.forEach(function (u) { store.removeMediaIfUnused(db, u); });
+      return sendJSON(res, 200, { ok: true, deleted: found.length });
+    }
+
+    const patch = body.patch && typeof body.patch === 'object' ? body.patch : {};
+    if (patch.categoryId !== undefined && !store.categoryExists(db, String(patch.categoryId))) {
+      throw httpError(400, '请选择有效的分类');
+    }
+    const tagsAdd = Array.isArray(patch.tagsAdd) ? patch.tagsAdd : [];
+    found.forEach(function (it) {
+      const merged = Object.assign({}, patch);
+      if (patch.tagsSet !== undefined) merged.tags = patch.tagsSet;
+      if (tagsAdd.length) merged.tags = (it.tags || []).concat(tagsAdd);
+      const next = store.normalizeItemFields(merged, it);
+      next.updatedAt = store.nowISO();
+      const idx = db.items.findIndex(function (x) { return x.id === it.id; });
+      if (idx !== -1) db.items[idx] = next;
+    });
+    store.writeDB(db);
+    return sendJSON(res, 200, { ok: true, updated: found.length });
+  }
+
   const itemMatch = /^\/api\/items\/([A-Za-z0-9_-]+)$/.exec(pathname);
   if (itemMatch && (method === 'PUT' || method === 'DELETE')) {
     const id = itemMatch[1];

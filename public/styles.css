@@ -597,3 +597,13 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .ph-text small { font-size: 11px; color: #a7aeb8; }
 .text-view { width: 100%; max-height: 52vh; overflow: auto; margin: 0; padding: 14px 16px; box-sizing: border-box; border: 1px solid var(--line); border-radius: 8px; background: #fbfcfd; color: #2f3944; font: 13px/1.75 ui-monospace, SFMono-Regular, Menlo, Consolas, "Noto Sans Mono CJK SC", monospace; white-space: pre-wrap; word-break: break-word; }
 .text-note { margin: 6px 0 0; font-size: 12px; color: #8a929c; }
+
+/* ---------- 批量处理 ---------- */
+.card { position: relative; }
+.pick { position: absolute; top: 8px; left: 8px; z-index: 2; display: flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 6px; background: rgba(255,255,255,.92); border: 1px solid var(--line); cursor: pointer; }
+.pick input { margin: 0; cursor: pointer; }
+.batch-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; padding: 8px 10px; background: #fff; border: 1px solid var(--line); border-radius: 8px; }
+.batch-bar .bb-count { font-size: 13px; color: var(--ink-soft); }
+.batch-bar .bb-count b { color: var(--ink); }
+.batch-bar input, .batch-bar select { height: 30px; border: 1px solid var(--line); border-radius: 6px; padding: 0 8px; font-size: 13px; background: #fff; }
+.batch-bar input[type="month"] { width: 140px; }

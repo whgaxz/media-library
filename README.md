@@ -23,6 +23,8 @@ node server.js          # 默认 http://localhost:8090
 - 大文件 raw PUT 流式上传（默认上限 500MB，边写边算 sha256 去重）
 - 批量导入、前端图片压缩（WebP）、生成参数字段（model/prompt/seed 等）
 - 来源标记与筛选（区分不同 AI / 手动上传）
+- 项目维度（`project` 字段 + 筛选）、批量导入与批量处理（改分类/项目/年月/标签、删除）
+- 命令行工具 `cli.js`（list/get/path/add/rm/clean/stats/snapshot）与离线快照
 - 存储统计与磁盘告警、tar 备份导出（保留 3 份轮转）
 - 三态认证：`off`（本地免登录）/ `builtin`（密码登录 + Bearer Token）/ `nginx`（信任反代）
 
@@ -35,7 +37,7 @@ node server.js          # 默认 http://localhost:8090
 | GET | `/api/state` | 分类、资料、统计 |
 | GET | `/api/health` | 版本、条目数、媒体字节、磁盘剩余（免认证） |
 | PUT | `/api/upload?name=xx.mp4` | 原始字节流上传，返回路径/sha256/大小/类型/重复提示 |
-| POST | `/api/items` | 新增资料，引用已上传文件：`{title, categoryId, tags, desc, source, file, mediaType, fileSize, hash, mediaDate, model, prompt, seed}` |
+| POST | `/api/items` | 新增资料，引用已上传文件：`{title, categoryId, tags, desc, source, file, mediaType, fileSize, hash, mediaDate, project, model, prompt, seed}` |
 | PUT / DELETE | `/api/items/:id` | 修改 / 删除（媒体按引用清理） |
 | POST / DELETE | `/api/categories` | 新建 / 删除空分类 |
 | GET | `/api/backup` | 生成 tar 备份并下载 |
@@ -73,6 +75,10 @@ curl -X PUT --data-binary @clip.mp4 'http://localhost:8090/api/upload?name=clip.
 - 服务器部署：整目录拷贝 → 设环境变量（`HOST=127.0.0.1`、`AUTH_MODE=builtin`）→ systemd 拉起 → Nginx 反代 + HTTPS。模板在 `deploy/`。
 - 恢复备份：停服后把 tar 里的 `db.json` 与 `media/` 覆盖回去再起服（不提供自动导入，避免解包路径穿越）。
 - 单用户单进程设计，适合个人/小团队；条目上万或多用户并发写时再考虑换 SQLite（存储层已收口在 `lib/store.js`）。
+
+## 给 AI 的入库约定
+
+见 [AGENTS.md](AGENTS.md)：生成即入库、hash 去重、临时件打标签可清理、禁止手改 db.json 与直删 media 文件。
 
 ## License
 

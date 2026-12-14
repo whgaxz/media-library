@@ -39,6 +39,7 @@
         <option value="audio">音频</option>
         <option value="text">文本</option>
       </select>
+      <select id="projectFilter"><option value="">全部项目</option></select>
       <select id="tagFilter"><option value="">全部标签</option></select>
       <select id="sort">
         <option value="new">最新入库</option>
@@ -46,6 +47,16 @@
         <option value="updated">最近更新</option>
         <option value="title">名称排序</option>
       </select>
+    </div>
+    <div class="batch-bar" id="batchBar" hidden>
+      <span class="bb-count">已选 <b id="batchCount">0</b> 项</span>
+      <select id="batchCat"><option value="">不改分类</option></select>
+      <input id="batchProject" placeholder="改项目（留空不改）" maxlength="40" list="projectList">
+      <input type="month" id="batchMonth" title="改年月（留空不改）">
+      <input id="batchTags" placeholder="追加标签，逗号分隔" maxlength="120">
+      <button class="btn primary" id="batchApply" type="button">应用</button>
+      <button class="btn danger" id="batchDelete" type="button">删除</button>
+      <button class="btn" id="batchClear" type="button">清空选择</button>
     </div>
     <div class="crumb" id="crumb"></div>
     <div class="grid" id="grid"></div>
@@ -98,6 +109,12 @@
       <input type="month" id="fMediaDate">
       <div class="tip">默认当前月；按时间浏览时按这个年月归组，可随时改。</div>
     </div>
+    <div class="field">
+      <label for="fProject">所属项目</label>
+      <input type="text" id="fProject" list="projectList" maxlength="40" placeholder="例如：抽卡模拟器">
+      <div class="tip">按项目检索素材；不填则显示为「未归项目」。</div>
+    </div>
+    <datalist id="projectList"></datalist>
     <div class="field">
       <label for="fFile">本地文件（图片 / 视频 / 音频）</label>
       <input type="file" id="fFile" accept="image/*,video/*,audio/*,.txt,.md,.markdown,.json,.csv,.log">
@@ -163,6 +180,11 @@
       <label for="bMediaDate">统一所属年月</label>
       <input type="month" id="bMediaDate">
       <div class="tip">默认当前月；这批文件都归到该年月，之后可单条改。</div>
+    </div>
+    <div class="field">
+      <label for="bProject">统一所属项目</label>
+      <input type="text" id="bProject" list="projectList" maxlength="40" placeholder="例如：抽卡模拟器">
+      <div class="tip">这批文件都归到该项目；留空则未归项目。</div>
     </div>
     <div class="field">
       <label for="bCat">统一归类到（必填）</label>
